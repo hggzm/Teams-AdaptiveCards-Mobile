@@ -1671,13 +1671,187 @@ static const NSTimeInterval kACRPopoverTimeout = 10.0;
     }
 }
 
+- (NSString *)a11ymasTypeNameForElementType:(XCUIElementType)type
+{
+    switch (type) {
+        case XCUIElementTypeButton: return @"Button";
+        case XCUIElementTypeStaticText: return @"StaticText";
+        case XCUIElementTypeTextField: return @"TextField";
+        case XCUIElementTypeTextView: return @"TextView";
+        case XCUIElementTypeImage: return @"Image";
+        case XCUIElementTypeSwitch: return @"Switch";
+        case XCUIElementTypeSlider: return @"Slider";
+        case XCUIElementTypeLink: return @"Link";
+        case XCUIElementTypeCell: return @"Cell";
+        case XCUIElementTypeCheckBox: return @"CheckBox";
+        case XCUIElementTypeRadioButton: return @"RadioButton";
+        case XCUIElementTypeOther: return @"Other";
+        default: return [NSString stringWithFormat:@"XCUIElementType(%ld)", (long)type];
+    }
+}
+
+- (NSString *)a11ymasRoleNameForElementType:(XCUIElementType)type
+{
+    switch (type) {
+        case XCUIElementTypeButton: return @"button";
+        case XCUIElementTypeStaticText: return @"text";
+        case XCUIElementTypeTextField: return @"textField";
+        case XCUIElementTypeTextView: return @"textView";
+        case XCUIElementTypeImage: return @"image";
+        case XCUIElementTypeSwitch: return @"switch";
+        case XCUIElementTypeSlider: return @"slider";
+        case XCUIElementTypeLink: return @"link";
+        case XCUIElementTypeCell: return @"cell";
+        case XCUIElementTypeCheckBox: return @"checkBox";
+        case XCUIElementTypeRadioButton: return @"radioButton";
+        case XCUIElementTypeOther: return @"other";
+        default: return [self a11ymasTypeNameForElementType:type];
+    }
+}
+
+- (NSDictionary *)a11ymasFrameDictionary:(CGRect)frame
+{
+    return @{@"x": @(frame.origin.x), @"y": @(frame.origin.y),
+             @"width": @(frame.size.width), @"height": @(frame.size.height)};
+}
+
+/// Record every accessibility element overlapping an editable RatingInput star.
+- (void)a11ymasCaptureRatingStarCoverage:(NSString *)stateName wi:(NSString *)wi
+{
+    XCUIElement *chatWindow = testApp.tables[@"ChatWindow"];
+    id scanRoot = chatWindow.exists ? (id)chatWindow : (id)testApp;
+    XCUIElementQuery *query = [scanRoot descendantsMatchingType:XCUIElementTypeAny];
+    NSMutableArray<XCUIElement *> *allElements = [NSMutableArray array];
+    NSMutableArray<XCUIElement *> *starElements = [NSMutableArray array];
+
+    for (NSUInteger i = 0; i < query.count; i++) {
+        XCUIElement *element = [query elementBoundByIndex:i];
+        if (!element.exists) { continue; }
+        CGRect frame = element.frame;
+        if (CGRectIsNull(frame) || CGRectIsEmpty(frame)) { continue; }
+        [allElements addObject:element];
+
+        NSString *label = element.label ?: @"";
+        for (NSInteger star = 1; star <= 5; star++) {
+            NSString *starLabel = [NSString stringWithFormat:@"Rate %ld Star", (long)star];
+            if ([label isEqualToString:starLabel]) {
+                [starElements addObject:element];
+                break;
+            }
+        }
+    }
+
+    [starElements sortUsingComparator:^NSComparisonResult(XCUIElement *left, XCUIElement *right) {
+        CGRect leftFrame = left.frame;
+        CGRect rightFrame = right.frame;
+        if (leftFrame.origin.y < rightFrame.origin.y) { return NSOrderedAscending; }
+        if (leftFrame.origin.y > rightFrame.origin.y) { return NSOrderedDescending; }
+        if (leftFrame.origin.x < rightFrame.origin.x) { return NSOrderedAscending; }
+        if (leftFrame.origin.x > rightFrame.origin.x) { return NSOrderedDescending; }
+        return NSOrderedSame;
+    }];
+
+    NSMutableArray<NSMutableArray<XCUIElement *> *> *ratingRows = [NSMutableArray array];
+    for (XCUIElement *star in starElements) {
+        NSMutableArray<XCUIElement *> *row = ratingRows.lastObject;
+        CGFloat centerY = CGRectGetMidY(star.frame);
+        if (row.count == 0 || fabs(centerY - CGRectGetMidY([row[0] frame])) > 8.0) {
+            row = [NSMutableArray array];
+            [ratingRows addObject:row];
+        }
+        [row addObject:star];
+    }
+
+    NSMutableArray<NSDictionary *> *records = [NSMutableArray array];
+    for (NSUInteger ratingIndex = 0; ratingIndex < ratingRows.count; ratingIndex++) {
+        NSArray<XCUIElement *> *stars = ratingRows[ratingIndex];
+        CGRect starsFrame = CGRectNull;
+        for (XCUIElement *star in stars) {
+            starsFrame = CGRectIsNull(starsFrame) ? star.frame : CGRectUnion(starsFrame, star.frame);
+        }
+
+        NSUInteger ratingElementCount = 0;
+        for (NSUInteger elementIndex = 0; elementIndex < allElements.count; elementIndex++) {
+            XCUIElement *element = allElements[elementIndex];
+            CGRect frame = element.frame;
+            NSMutableArray<NSString *> *overlappingStars = [NSMutableArray array];
+            NSMutableArray<NSString *> *coveredStars = [NSMutableArray array];
+            BOOL coversAllStars = YES;
+            for (XCUIElement *star in stars) {
+                CGRect starFrame = star.frame;
+                NSString *starLabel = star.label ?: @"";
+                if (CGRectIntersectsRect(frame, starFrame)) { [overlappingStars addObject:starLabel]; }
+                if (CGRectContainsRect(frame, starFrame)) { [coveredStars addObject:starLabel]; }
+                else { coversAllStars = NO; }
+            }
+            if (overlappingStars.count == 0) { continue; }
+
+            NSString *type = [self a11ymasTypeNameForElementType:element.elementType];
+            id value = element.value;
+            [records addObject:@{
+                @"ratingIndex": @(ratingIndex + 1),
+                @"starCount": @(stars.count),
+                @"starsFrame": [self a11ymasFrameDictionary:starsFrame],
+                @"overlappingStars": overlappingStars,
+                @"coveredStars": coveredStars,
+                @"coversAllStars": @(coversAllStars),
+                @"elementIndex": @(elementIndex),
+                @"type": type,
+                @"typeCode": @(element.elementType),
+                @"role": [self a11ymasRoleNameForElementType:element.elementType],
+                @"label": element.label ?: @"",
+                @"value": value ? [NSString stringWithFormat:@"%@", value] : @"",
+                @"isSelected": @(element.isSelected),
+                @"isHittable": @(element.isHittable),
+                @"frame": [self a11ymasFrameDictionary:frame],
+            }];
+            ratingElementCount++;
+        }
+        NSLog(@"A11YMAS_RATING_FRAME: WI#%@ rating=%lu stars=%lu elements=%lu frame=%@",
+              wi, (unsigned long)(ratingIndex + 1), (unsigned long)stars.count,
+              (unsigned long)ratingElementCount, [self a11ymasFrameDictionary:starsFrame]);
+    }
+
+    NSString *elementsPath = [NSString stringWithFormat:@"/tmp/a11y-xcui/%@_elements.json", stateName];
+    NSError *jsonError = nil;
+    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:records
+                                                       options:NSJSONWritingPrettyPrinted
+                                                         error:&jsonError];
+    if (jsonData == nil) {
+        XCTFail(@"A11YMAS WI#%@: could not serialize rating elements: %@", wi, jsonError);
+        return;
+    }
+    NSError *writeError = nil;
+    if (![jsonData writeToFile:elementsPath options:NSDataWritingAtomic error:&writeError]) {
+        XCTFail(@"A11YMAS WI#%@: could not write rating elements to %@: %@", wi, elementsPath, writeError);
+        return;
+    }
+
+    NSLog(@"A11YMAS_RATING_CAPTURE: WI#%@ state=%@ starElements=%lu ratings=%lu coverageElements=%lu",
+          wi, stateName, (unsigned long)starElements.count, (unsigned long)ratingRows.count,
+          (unsigned long)records.count);
+    for (NSDictionary *record in records) {
+        NSLog(@"A11YMAS_RATING_ELEMENT: WI#%@ %@", wi, record);
+    }
+    XCTAssertEqual(starElements.count, 10,
+                   @"A11YMAS WI#%@: expected five named stars in each of two Input.Rating controls", wi);
+    XCTAssertEqual(ratingRows.count, 2,
+                   @"A11YMAS WI#%@: expected two Input.Rating star rows", wi);
+    for (NSArray<XCUIElement *> *stars in ratingRows) {
+        XCTAssertEqual(stars.count, 5,
+                       @"A11YMAS WI#%@: each Input.Rating row should expose five stars", wi);
+    }
+}
+
 /// WI#5535831 — RatingInput stars not reachable via swipe gesture.
 - (void)testA11yMAS_RatingInput_swipe
 {
+    NSString *stateName = @"a11ymas_5535831_rating_input";
     [self a11ymasScanCard:@"v1.5" type:@"Scenarios" card:@"RatingInput.json"
-                stateName:@"a11ymas_5535831_rating_input"
+                stateName:stateName
            expectedLabels:@[ @"Rate 1 Star", @"Rate 3 Star", @"Rate 5 Star" ]
                        wi:@"5535831"];
+    [self a11ymasCaptureRatingStarCoverage:stateName wi:@"5535831"];
 }
 
 /// WI#5533268 — FluentIcon.RTL icons ("RTL is supported") not reachable via swipe.
