@@ -1584,6 +1584,93 @@ static const NSTimeInterval kACRPopoverTimeout = 10.0;
                        wi:@"5532275"];
 }
 
+/// Preserve unlabeled inline-action buttons that discoverAccessibleElements intentionally omits.
+- (void)recordInlineActionButtonsForA11yState:(NSString *)stateName wi:(NSString *)wi
+{
+    XCUIElement *chatWindow = testApp.tables[@"ChatWindow"];
+    id scanRoot = [chatWindow exists] ? (id)chatWindow : (id)testApp;
+    XCUIElementQuery *buttons = [scanRoot descendantsMatchingType:XCUIElementTypeButton];
+    NSString *elementsPath = [NSString stringWithFormat:@"/tmp/a11y-xcui/%@_elements.json", stateName];
+    NSData *existingData = [NSData dataWithContentsOfFile:elementsPath];
+    NSError *error = nil;
+    id decoded = existingData ? [NSJSONSerialization JSONObjectWithData:existingData
+                                                                options:NSJSONReadingMutableContainers
+                                                                  error:&error] : nil;
+    if (![decoded isKindOfClass:[NSMutableArray class]]) {
+        XCTFail(@"A11YMAS WI#%@: could not load element state %@: %@", wi, stateName, error);
+        return;
+    }
+
+    NSMutableArray *elements = (NSMutableArray *)decoded;
+    NSUInteger buttonCount = buttons.count;
+    NSLog(@"A11YMAS_INLINE_ACTION: WI#%@ expectedControls=3 queriedButtons=%lu",
+          wi, (unsigned long)buttonCount);
+
+    for (NSUInteger i = 0; i < buttonCount; i++) {
+        @try {
+            XCUIElement *button = [buttons elementBoundByIndex:i];
+            if (!button.exists) { continue; }
+
+            CGRect frame = button.frame;
+            if (frame.size.width < 5 || frame.size.height < 5) { continue; }
+            NSString *label = button.label ?: @"";
+            NSDictionary *frameData = @{
+                @"x": @(frame.origin.x), @"y": @(frame.origin.y),
+                @"width": @(frame.size.width), @"height": @(frame.size.height)
+            };
+            NSMutableDictionary *captured = [@{
+                @"label": label,
+                @"value": button.value ? [NSString stringWithFormat:@"%@", button.value] : @"",
+                @"role": @"button",
+                @"identifier": button.identifier ?: @"",
+                @"frame": frameData,
+                @"isEnabled": @(button.isEnabled),
+                @"isSelected": @(button.isSelected),
+                @"isHittable": @(button.isHittable),
+                @"inlineAction": @YES
+            } mutableCopy];
+
+            BOOL alreadyRecorded = NO;
+            for (NSMutableDictionary *element in elements) {
+                if (![element isKindOfClass:[NSMutableDictionary class]] ||
+                    ![element[@"role"] isEqualToString:@"button"] ||
+                    ![element[@"label"] isEqualToString:label]) {
+                    continue;
+                }
+                NSDictionary *otherFrame = element[@"frame"];
+                if (![otherFrame isKindOfClass:[NSDictionary class]]) { continue; }
+                if (fabs([otherFrame[@"x"] doubleValue] - frame.origin.x) <= 1.0 &&
+                    fabs([otherFrame[@"y"] doubleValue] - frame.origin.y) <= 1.0 &&
+                    fabs([otherFrame[@"width"] doubleValue] - frame.size.width) <= 1.0 &&
+                    fabs([otherFrame[@"height"] doubleValue] - frame.size.height) <= 1.0) {
+                    element[@"inlineAction"] = @YES;
+                    alreadyRecorded = YES;
+                    break;
+                }
+            }
+            if (!alreadyRecorded) { [elements addObject:captured]; }
+
+            NSLog(@"A11YMAS_INLINE_ACTION: WI#%@ index=%lu role=button label='%@' "
+                  "frame={x=%.1f,y=%.1f,width=%.1f,height=%.1f} hittable=%@",
+                  wi, (unsigned long)i, label, frame.origin.x, frame.origin.y,
+                  frame.size.width, frame.size.height, button.isHittable ? @"yes" : @"no");
+        } @catch (NSException *exception) {
+            NSLog(@"A11YMAS_INLINE_ACTION: WI#%@ index=%lu capture-error=%@",
+                  wi, (unsigned long)i, exception.name);
+        }
+    }
+
+    NSData *updatedData = [NSJSONSerialization dataWithJSONObject:elements
+                                                         options:NSJSONWritingPrettyPrinted
+                                                           error:&error];
+    if (!updatedData) {
+        XCTFail(@"A11YMAS WI#%@: could not encode inline-action elements: %@", wi, error);
+        return;
+    }
+    XCTAssertTrue([updatedData writeToFile:elementsPath atomically:YES],
+                  @"A11YMAS WI#%@: could not write inline-action elements", wi);
+}
+
 /// WI#5536877 — AdaptiveCard.Rtl.False: phantom 'button' announced with no visual control.
 - (void)testA11yMAS_RtlFalse_phantomButton
 {
@@ -1592,6 +1679,7 @@ static const NSTimeInterval kACRPopoverTimeout = 10.0;
                 stateName:@"a11ymas_5536877_rtlfalse"
            expectedLabels:@[ @"Column 1", @"Column 2", @"Column 3" ]
                        wi:@"5536877"];
+    [self recordInlineActionButtonsForA11yState:@"a11ymas_5536877_rtlfalse" wi:@"5536877"];
 }
 
 // ===== C-group: focus retention after action =====
