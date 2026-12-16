@@ -1,0 +1,264 @@
+# Copyright (c) Microsoft Corporation. All rights reserved.
+# Licensed under the MIT License.
+name: Rust Core Gate
+
+# ==============================================================================
+# RUST CORE GATE (proxy-only, never goes upstream)
+# ==============================================================================
+# source/shared/rust/adaptivecards_core and its ADAPTIVECARDS_RUST_CORE wiring:
+#   rust     fmt, clippy, cargo test, cbindgen header check, C++ vs Rust differential (12 TZ)
+#   android  assembleDebug + testDebugUnitTest with the flag OFF and ON, .so symbols and sizes
+#   ios      build + AdaptiveCardsTests with the flag OFF and ON (C++ and Swift ports delegate),
+#            then the Swift date/time tests pinned to America/Los_Angeles
+#   verdict  size deltas and one pass/fail line
+#
+#   gh run list --repo hggzm/Teams-AdaptiveCards-Mobile --workflow rust-core-gate.yml --limit 1
+# ==============================================================================
+
+on:
+  push:
+    branches: [ 'proxy/fix-rust-core-*' ]
+    paths:
+      - 'source/shared/**'
+      - 'source/android/adaptivecards/**'
+      - 'source/ios/AdaptiveCards/**'
+      - '.github/workflows/rust-core-gate.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-core-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CRATE: source/shared/rust/adaptivecards_core
+  CARGO_TERM_COLOR: never
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rust:
+    name: 'Rust crate + differential'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: source/shared/rust/adaptivecards_core
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Toolchain (rust-toolchain.toml)
+      run: rustup toolchain install && rustc --version
+
+    - name: cargo fmt
+      run: cargo fmt --check
+
+    - name: cargo clippy
+      run: cargo clippy --locked --all-targets -- -D warnings
+
+    - name: cargo test
+      run: cargo test --locked 2>&1 | tee /tmp/cargo-test.log | grep -E 'test result|FAILED|panicked'
+
+    - name: C header matches src/ffi.rs
+      run: |
+        cargo install cbindgen --version 0.29.4 --locked --quiet
+        cbindgen --config cbindgen.toml --verify --output include/adaptivecards_core.h
+
+    - name: Differential test vs the C++ parser
+      run: |
+        python3 -m pip install --user --quiet ziglang==0.17.1
+        mkdir -p "$HOME/.local/bin"
+        printf '#!/bin/sh\nexec python3 -m ziglang c++ "$@"\n' > "$HOME/.local/bin/zigcxx"
+        chmod +x "$HOME/.local/bin/zigcxx"
+        CXX="$HOME/.local/bin/zigcxx" bash differential/run.sh 20000 2>&1 | grep -vE 'warning|^\s*$' | tee /tmp/differential.log
+        grep -q 'DIFFERENTIAL VERDICT: PASS' /tmp/differential.log
+        echo '### Rust core: differential' >> "$GITHUB_STEP_SUMMARY"
+        echo '```' >> "$GITHUB_STEP_SUMMARY"
+        grep -E '^(off|on) |inputs=|negative control|VERDICT|-1:xx' /tmp/differential.log >> "$GITHUB_STEP_SUMMARY"
+        echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: rust-core-differential
+        path: |
+          /tmp/cargo-test.log
+          /tmp/differential.log
+        retention-days: 14
+
+  android:
+    name: 'Android (rust core ${{ matrix.rust_core }})'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        rust_core: [ 'OFF', 'ON' ]
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-java@v4
+      with:
+        distribution: 'temurin'
+        java-version: '17'
+        cache: 'gradle'
+    - uses: gradle/actions/setup-gradle@v4
+
+    - name: Build the Rust core for each Android ABI
+      if: matrix.rust_core == 'ON'
+      working-directory: ${{ env.CRATE }}
+      run: rustup toolchain install && bash build-android.sh
+
+    - name: assembleDebug + testDebugUnitTest
+      working-directory: source/android
+      run: |
+        ./gradlew :adaptivecards:assembleDebug :adaptivecards:testDebugUnitTest \
+          -PadaptivecardsRustCore=${{ matrix.rust_core }} --stacktrace 2>&1 | tee /tmp/android.log | tail -25
+        grep -q 'BUILD SUCCESSFUL' /tmp/android.log
+
+    - name: Native library symbols and sizes
+      run: |
+        NM=$(find "$ANDROID_HOME/ndk" -name llvm-nm -path '*linux-x86_64*' 2>/dev/null | head -1)
+        NM=${NM:-nm}
+        : > /tmp/android-sizes.txt
+        LIBS=$(find source/android/adaptivecards/build/intermediates -name libadaptivecards-native-lib.so -path '*stripped_native_libs*' | sort)
+        [ -n "$LIBS" ] || LIBS=$(find source/android/adaptivecards/build/intermediates -name libadaptivecards-native-lib.so -path '*merged_native_libs*' | sort)
+        for so in $LIBS; do
+          abi=$(basename "$(dirname "$so")")
+          rust=$("$NM" -D --defined-only "$so" | grep -c ' ac_core_' || true)
+          echo "$abi ${{ matrix.rust_core }} $(wc -c < "$so") $rust" | tee -a /tmp/android-sizes.txt
+        done
+        test -s /tmp/android-sizes.txt
+        if [ "${{ matrix.rust_core }}" = ON ]; then
+          awk '$4 == 0 { bad = 1 } END { exit bad }' /tmp/android-sizes.txt
+        else
+          awk '$4 != 0 { bad = 1 } END { exit bad }' /tmp/android-sizes.txt
+        fi
+
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: android-rust-core-${{ matrix.rust_core }}
+        path: |
+          /tmp/android.log
+          /tmp/android-sizes.txt
+          source/android/adaptivecards/build/reports/tests/
+        retention-days: 14
+
+  ios:
+    name: 'iOS (rust core ${{ matrix.rust_core }})'
+    # macos-15 (arm64) jobs have sat without a runner on this fork; the Intel image starts at once.
+    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        rust_core: [ 'OFF', 'ON' ]
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Pod install
+      working-directory: source/ios/AdaptiveCards
+      run: |
+        gem install cocoapods 2>/dev/null || true
+        pod install --repo-update 2>&1 | tail -5
+
+    - name: Build the Rust core for the simulator
+      if: matrix.rust_core == 'ON'
+      working-directory: ${{ env.CRATE }}
+      run: |
+        command -v rustup || { curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal; }
+        source "$HOME/.cargo/env"
+        rustup toolchain install && bash build-ios.sh --simulator-only
+
+    - name: Simulator
+      run: |
+        SIM_UDID=$(xcrun simctl list devices available --json | python3 -c "
+        import json, sys
+        for runtime, devs in json.load(sys.stdin)['devices'].items():
+            if 'iOS' in runtime:
+                for d in devs:
+                    if 'iPhone' in d['name']:
+                        print(d['udid']); sys.exit(0)
+        ")
+        echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
+        xcrun simctl boot "$SIM_UDID" 2>/dev/null || true
+
+    - name: Build, unit tests, Pacific date/time tests
+      working-directory: source/ios/AdaptiveCards
+      run: |
+        CORE="$GITHUB_WORKSPACE/$CRATE"
+        SETTINGS=(CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO)
+        if [ "${{ matrix.rust_core }}" = ON ]; then
+          SETTINGS+=(
+            'GCC_PREPROCESSOR_DEFINITIONS=$(inherited) ADAPTIVECARDS_RUST_CORE=1'
+            'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) ADAPTIVECARDS_RUST_CORE'
+            "HEADER_SEARCH_PATHS=\$(inherited) $CORE/include"
+            "SWIFT_INCLUDE_PATHS=\$(inherited) $CORE/include"
+            "LIBRARY_SEARCH_PATHS=\$(inherited) $CORE/target/ios/simulator"
+            'OTHER_LDFLAGS=$(inherited) -ladaptivecards_core'
+          )
+        fi
+        XB=(-workspace AdaptiveCards.xcworkspace -scheme AdaptiveCards -sdk iphonesimulator
+            -destination "platform=iOS Simulator,id=$SIM_UDID" -derivedDataPath "$RUNNER_TEMP/dd")
+
+        xcodebuild build "${XB[@]}" "${SETTINGS[@]}" > /tmp/ios-build.log 2>&1 || { tail -40 /tmp/ios-build.log; exit 1; }
+        grep -q 'BUILD SUCCEEDED' /tmp/ios-build.log
+
+        BIN=$(find "$RUNNER_TEMP/dd/Build/Products" -path '*AdaptiveCards.framework/AdaptiveCards' -type f | head -1)
+        RUST=$(nm -gU "$BIN" | grep -c ' _ac_core_' || true)
+        echo "framework ${{ matrix.rust_core }} $(wc -c < "$BIN" | tr -d ' ') $RUST" | tee /tmp/ios-sizes.txt
+        if [ "${{ matrix.rust_core }}" = ON ]; then [ "$RUST" -gt 0 ]; else [ "$RUST" = 0 ]; fi
+
+        xcodebuild test "${XB[@]}" "${SETTINGS[@]}" -only-testing:AdaptiveCardsTests > /tmp/ios-test.log 2>&1 || true
+        grep -E 'Executed [0-9]+ tests' /tmp/ios-test.log | tail -1
+        grep -q '\*\* TEST SUCCEEDED \*\*' /tmp/ios-test.log || { grep -E "error:|failed" /tmp/ios-test.log | head -30; exit 1; }
+
+        TEST_RUNNER_TZ=America/Los_Angeles xcodebuild test "${XB[@]}" "${SETTINGS[@]}" \
+          -only-testing:AdaptiveCardsTests/TimeTest -only-testing:AdaptiveCardsTests/DateTest \
+          -only-testing:AdaptiveCardsTests/TimeAndDateInputTest > /tmp/ios-pacific.log 2>&1 || true
+        PACIFIC=$(grep -E 'Executed [0-9]+ tests' /tmp/ios-pacific.log | tail -1)
+        echo "Pacific date/time tests: $PACIFIC" | tee -a /tmp/ios-sizes.txt
+        grep -E "Test Case .*(failed|skipped)" /tmp/ios-pacific.log | head -20 || true
+        echo "### iOS rust core ${{ matrix.rust_core }}: $PACIFIC" >> "$GITHUB_STEP_SUMMARY"
+        if [ "${{ matrix.rust_core }}" = ON ]; then
+          grep -q '\*\* TEST SUCCEEDED \*\*' /tmp/ios-pacific.log
+        fi
+
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: ios-rust-core-${{ matrix.rust_core }}
+        path: |
+          /tmp/ios-build.log
+          /tmp/ios-test.log
+          /tmp/ios-pacific.log
+          /tmp/ios-sizes.txt
+        retention-days: 14
+
+  verdict:
+    name: 'Rust Core Verdict'
+    needs: [ rust, android, ios ]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        path: artifacts
+    - name: Sizes and verdict
+      run: |
+        {
+          echo '### Rust core: binary sizes (bytes)'
+          echo '```'
+          cat artifacts/android-rust-core-*/android-sizes.txt 2>/dev/null | sort |
+            awk '{ size[$1" "$2] = $3 } END { for (k in size) { split(k, p, " "); if (p[2] == "ON") printf "%-12s OFF=%s ON=%s delta=%+d\n", p[1], size[p[1]" OFF"], size[k], size[k] - size[p[1]" OFF"] } }'
+          cat artifacts/ios-rust-core-*/ios-sizes.txt 2>/dev/null
+          echo '```'
+        } | tee -a "$GITHUB_STEP_SUMMARY"
+        echo "rust=${{ needs.rust.result }} android=${{ needs.android.result }} ios=${{ needs.ios.result }}"
+        if [ "${{ needs.rust.result }}${{ needs.android.result }}${{ needs.ios.result }}" = successsuccesssuccess ]; then
+          echo "RUST CORE VERDICT: PASSED" | tee -a "$GITHUB_STEP_SUMMARY"
+        else
+          echo "RUST CORE VERDICT: FAILED" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1
+        fi
