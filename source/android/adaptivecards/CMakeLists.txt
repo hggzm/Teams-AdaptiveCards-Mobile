@@ -140,3 +140,16 @@ target_link_libraries( # Specifies the target library.
                        # Links the target library to the log library
                        # included in the NDK.
                        ${log-lib} )
+
+# Opt-in Rust core (source/shared/rust/adaptivecards_core). OFF builds exactly as before.
+option(ADAPTIVECARDS_RUST_CORE "Delegate selected ObjectModel units to the Rust core" OFF)
+if(ADAPTIVECARDS_RUST_CORE)
+    set(AC_RUST_CORE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../shared/rust/adaptivecards_core)
+    set(AC_RUST_CORE_LIB ${AC_RUST_CORE_DIR}/target/android/${ANDROID_ABI}/libadaptivecards_core.a)
+    if(NOT EXISTS ${AC_RUST_CORE_LIB})
+        message(FATAL_ERROR "Missing ${AC_RUST_CORE_LIB}; run ${AC_RUST_CORE_DIR}/build-android.sh")
+    endif()
+    target_compile_definitions(adaptivecards-native-lib PRIVATE ADAPTIVECARDS_RUST_CORE=1)
+    target_include_directories(adaptivecards-native-lib PRIVATE ${AC_RUST_CORE_DIR}/include)
+    target_link_libraries(adaptivecards-native-lib ${AC_RUST_CORE_LIB})
+endif()

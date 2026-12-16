@@ -15,6 +15,11 @@
 #include "DateTimePreparser.h"
 #include <iomanip>
 
+#ifdef ADAPTIVECARDS_RUST_CORE
+#include "adaptivecards_core.h"
+#include <stdexcept>
+#endif
+
 using namespace AdaptiveCards;
 
 DateTimePreparser::DateTimePreparser() : m_hasDateTokens(false)
@@ -115,6 +120,132 @@ namespace
     }
 }
 
+#ifdef ADAPTIVECARDS_RUST_CORE
+namespace
+{
+    // The Rust core reads no time zone: it calls back for the same mktime/strftime/localtime steps.
+    int32_t RustCoreMakeTime(void*, const AcCoreWallTime* wall, int64_t* outTime, int64_t* outUtcOffsetSeconds) noexcept
+    {
+        struct tm parsedTm
+        {
+        };
+        parsedTm.tm_year = wall->year;
+        parsedTm.tm_mon = wall->month;
+        parsedTm.tm_mday = wall->day;
+        parsedTm.tm_hour = wall->hour;
+        parsedTm.tm_min = wall->minute;
+        parsedTm.tm_sec = wall->second;
+        parsedTm.tm_isdst = wall->is_dst;
+        const time_t utc = mktime(&parsedTm);
+
+#pragma warning(push)
+#pragma warning(disable : 26485)
+        char tzOffsetBuff[6]{};
+        strftime(tzOffsetBuff, 6, "%z", &parsedTm);
+#pragma warning(pop)
+        try
+        {
+            const time_t nTzOffset = IntToTimeT(std::stoi(std::string(tzOffsetBuff)));
+            *outUtcOffsetSeconds = (nTzOffset / 100) * 3600 + (nTzOffset % 100) * 60;
+        }
+        catch (const std::exception&)
+        {
+            return 1;
+        }
+        *outTime = utc;
+        return 0;
+    }
+
+    int32_t RustCoreLocalTime(void*, int64_t time, AcCoreWallTime* outWall) noexcept
+    {
+        const time_t utc = static_cast<time_t>(time);
+        struct tm result
+        {
+        };
+        if (LOCALTIME(&result, &utc))
+        {
+            return 1;
+        }
+        *outWall = {result.tm_year, result.tm_mon, result.tm_mday, result.tm_hour, result.tm_min, result.tm_sec, result.tm_isdst};
+        return 0;
+    }
+
+    const uint8_t* Bytes(const std::string& str)
+    {
+        return reinterpret_cast<const uint8_t*>(str.data());
+    }
+}
+
+void DateTimePreparser::ParseDateTime(const std::string& in)
+{
+    const AcCoreZone zone{nullptr, RustCoreMakeTime, RustCoreLocalTime};
+    AcCoreDateTimeResult* rawResult = nullptr;
+    if (ac_core_datetime_preparse(Bytes(in), in.size(), &zone, &rawResult) != AC_CORE_OK)
+    {
+        // The C++ parser's std::stoi throws at this point.
+        throw std::invalid_argument("DateTimePreparser: no local time zone offset");
+    }
+    const std::unique_ptr<AcCoreDateTimeResult, decltype(&ac_core_datetime_free)> result(rawResult, &ac_core_datetime_free);
+
+    const size_t count = ac_core_datetime_token_count(result.get());
+    for (size_t index = 0; index < count; index++)
+    {
+        AcCoreDateTimeToken token{};
+        if (ac_core_datetime_token(result.get(), index, &token) != AC_CORE_OK)
+        {
+            continue;
+        }
+        const std::string text(reinterpret_cast<const char*>(token.text), token.text_len);
+        const auto format = static_cast<DateTimePreparsedTokenFormat>(token.format);
+        if (format == DateTimePreparsedTokenFormat::RegularString)
+        {
+            AddTextToken(text, format);
+        }
+        else
+        {
+            struct tm date
+            {
+            };
+            date.tm_year = token.date.year;
+            date.tm_mon = token.date.month;
+            date.tm_mday = token.date.day;
+            date.tm_hour = token.date.hour;
+            date.tm_min = token.date.minute;
+            date.tm_sec = token.date.second;
+            date.tm_isdst = token.date.is_dst;
+            AddDateToken(text, date, format);
+        }
+    }
+}
+
+bool DateTimePreparser::TryParseSimpleTime(const std::string& string, unsigned int& hours, unsigned int& minutes)
+{
+    uint32_t parsedHours{};
+    uint32_t parsedMinutes{};
+    if (ac_core_datetime_try_parse_simple_time(Bytes(string), string.size(), &parsedHours, &parsedMinutes))
+    {
+        hours = parsedHours;
+        minutes = parsedMinutes;
+        return true;
+    }
+    return false;
+}
+
+bool DateTimePreparser::TryParseSimpleDate(const std::string& string, unsigned int& year, unsigned int& month, unsigned int& day)
+{
+    uint32_t parsedYear{};
+    uint32_t parsedMonth{};
+    uint32_t parsedDay{};
+    if (ac_core_datetime_try_parse_simple_date(Bytes(string), string.size(), &parsedYear, &parsedMonth, &parsedDay))
+    {
+        year = parsedYear;
+        month = parsedMonth;
+        day = parsedDay;
+        return true;
+    }
+    return false;
+}
+#else
 void DateTimePreparser::ParseDateTime(const std::string& in)
 {
     if (in.find("{{") != std::string::npos)
@@ -331,3 +462,4 @@ bool DateTimePreparser::TryParseSimpleDate(const std::string& string, unsigned i
     }
     return false;
 }
+#endif

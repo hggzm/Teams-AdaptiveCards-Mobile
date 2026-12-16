@@ -23,6 +23,10 @@ android {
             cmake {
                 cppFlags "-std=c++14 -fexceptions -frtti -DNO_LOCALE_SUPPORT"
                 arguments "-DANDROID_STL=c++_shared"
+                // Opt-in Rust core: -PadaptivecardsRustCore=ON (see source/shared/rust/adaptivecards_core).
+                if (project.findProperty('adaptivecardsRustCore') == 'ON') {
+                    arguments "-DADAPTIVECARDS_RUST_CORE=ON"
+                }
             }
         }
     }
