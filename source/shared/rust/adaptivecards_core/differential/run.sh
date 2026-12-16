@@ -17,9 +17,8 @@ JOBS="$(nproc 2>/dev/null || echo 4)"
 COUNT="${1:-20000}"
 SEED="${2:-20261215}"
 ZONES="${AC_DIFF_ZONES:-UTC America/Los_Angeles America/New_York America/St_Johns America/Sao_Paulo Europe/Paris Europe/London Asia/Kolkata Asia/Kathmandu Australia/Lord_Howe Pacific/Chatham Pacific/Kiritimati}"
-# libstdc++/glibc lack a few headers and the __unused macro that libc++ with bionic or Darwin provide.
-FLAGS=(-std=c++17 -O1 -w -include limits -include cstdint -include cstring -include ctime
-       "-D__unused=__attribute__((unused))" -I"$OM" -I"$OM/json" -I"$CRATE/include")
+FLAGS=(-std=c++17 -O1 -w -include "$CRATE/differential/shim/prelude.h"
+       -I"$OM" -I"$OM/json" -I"$CRATE/include")
 
 mkdir -p "$OUT/obj/off" "$OUT/obj/on"
 (cd "$CRATE" && cargo build --release --quiet)
