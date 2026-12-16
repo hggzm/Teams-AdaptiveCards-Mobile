@@ -6,6 +6,9 @@
 //
 
 import Foundation
+#if ADAPTIVECARDS_RUST_CORE
+import AdaptiveCardsCoreFFI
+#endif
 
 public class SwiftDateTimePreparser {
     private var textTokenCollection: [SwiftDateTimePreparsedToken] = []
@@ -14,7 +17,11 @@ public class SwiftDateTimePreparser {
     public init() {}
 
     public init(input: String) {
+        #if ADAPTIVECARDS_RUST_CORE
+        parseDateTimeWithRustCore(input)
+        #else
         parseDateTime(input)
+        #endif
     }
 
     public var textTokens: [SwiftDateTimePreparsedToken] {
@@ -30,6 +37,49 @@ public class SwiftDateTimePreparser {
         textTokenCollection.append(SwiftDateTimePreparsedToken(text: text, date: date, format: format))
         hasDateTokens = true
     }
+
+    #if ADAPTIVECARDS_RUST_CORE
+    /// Same tokens as the C++ `DateTimePreparser`: both hand the shared Rust core the same libc zone calls.
+    private func parseDateTimeWithRustCore(_ input: String) {
+        var zone = AcCoreZone(context: nil, make_time: rustCoreMakeTime, local_time: rustCoreLocalTime)
+        var result: OpaquePointer?
+        let bytes = Array(input.utf8)
+        let status = bytes.withUnsafeBufferPointer { buffer in
+            ac_core_datetime_preparse(buffer.baseAddress, buffer.count, &zone, &result)
+        }
+        guard status == AC_CORE_OK, let result else {
+            // The C++ parser throws here; this initializer cannot, so the text stays as is.
+            addTextToken(input, format: .RegularString)
+            return
+        }
+        defer { ac_core_datetime_free(result) }
+
+        for index in 0..<ac_core_datetime_token_count(result) {
+            var token = AcCoreDateTimeToken()
+            guard ac_core_datetime_token(result, index, &token) == AC_CORE_OK else { continue }
+            let text = String(decoding: UnsafeBufferPointer(start: token.text, count: token.text_len), as: UTF8.self)
+            let format: DateTimePreparsedTokenFormat
+            switch token.format {
+            case 2: format = .DateCompact
+            case 3: format = .DateShort
+            case 4: format = .DateLong
+            default:
+                addTextToken(text, format: .RegularString)
+                continue
+            }
+            // Noon of the reported local day, so the token's day/month/year match the C++ token.
+            var components = DateComponents()
+            components.year = Int(token.date.year) + 1900
+            components.month = Int(token.date.month) + 1
+            components.day = Int(token.date.day)
+            components.hour = 12
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone.current
+            guard let date = calendar.date(from: components) else { continue }
+            addDateToken(text, date: date, format: format)
+        }
+    }
+    #endif
     
     /// Revised parser using ISO8601DateFormatter.
     private func parseDateTime(_ input: String) {
@@ -198,3 +248,44 @@ public class SwiftDateTimePreparsedToken: Codable {
         return Calendar.current.component(.year, from: date)
     }
 }
+
+#if ADAPTIVECARDS_RUST_CORE
+/// `mktime` then `strftime("%z")`, the steps the C++ `DateTimePreparser` takes.
+private let rustCoreMakeTime: AcCoreMakeTimeFn = { _, wall, outTime, outOffset in
+    guard let wall = wall?.pointee, let outTime, let outOffset else { return 1 }
+    var parsed = tm()
+    parsed.tm_year = wall.year
+    parsed.tm_mon = wall.month
+    parsed.tm_mday = wall.day
+    parsed.tm_hour = wall.hour
+    parsed.tm_min = wall.minute
+    parsed.tm_sec = wall.second
+    parsed.tm_isdst = wall.is_dst
+    let time = mktime(&parsed)
+    var buffer = [CChar](repeating: 0, count: 6)
+    strftime(&buffer, buffer.count, "%z", &parsed)
+    let offsetText = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    guard let value = Int(offsetText) else { return 1 }
+    outOffset.pointee = Int64((value / 100) * 3600 + (value % 100) * 60)
+    outTime.pointee = Int64(time)
+    return 0
+}
+
+/// `localtime_r`, as in the C++ `DateTimePreparser`.
+private let rustCoreLocalTime: AcCoreLocalTimeFn = { _, time, outWall in
+    guard let outWall else { return 1 }
+    var seconds = time_t(time)
+    var result = tm()
+    guard localtime_r(&seconds, &result) != nil else { return 1 }
+    outWall.pointee = AcCoreWallTime(
+        year: result.tm_year,
+        month: result.tm_mon,
+        day: result.tm_mday,
+        hour: result.tm_hour,
+        minute: result.tm_min,
+        second: result.tm_sec,
+        is_dst: result.tm_isdst
+    )
+    return 0
+}
+#endif
