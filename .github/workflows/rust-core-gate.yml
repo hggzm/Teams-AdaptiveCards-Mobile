@@ -251,9 +251,9 @@ jobs:
         {
           echo '### Rust core: binary sizes (bytes)'
           echo '```'
-          cat artifacts/android-rust-core-*/android-sizes.txt 2>/dev/null | sort |
+          find artifacts -path '*android-rust-core-*' -name android-sizes.txt -exec cat {} + | sort |
             awk '{ size[$1" "$2] = $3 } END { for (k in size) { split(k, p, " "); if (p[2] == "ON") printf "%-12s OFF=%s ON=%s delta=%+d\n", p[1], size[p[1]" OFF"], size[k], size[k] - size[p[1]" OFF"] } }'
-          cat artifacts/ios-rust-core-*/ios-sizes.txt 2>/dev/null
+          find artifacts -path '*ios-rust-core-*' -name ios-sizes.txt -exec cat {} +
           echo '```'
         } | tee -a "$GITHUB_STEP_SUMMARY"
         echo "rust=${{ needs.rust.result }} android=${{ needs.android.result }} ios=${{ needs.ios.result }}"
