@@ -1,0 +1,25 @@
+# Copyright (c) Microsoft Corporation. All rights reserved.
+# Licensed under the MIT License.
+[package]
+name = "adaptivecards_core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+license = "MIT"
+description = "Deterministic core routines shared by the Adaptive Cards ObjectModel (C++) and its Swift port, exposed through a C ABI."
+publish = false
+
+[lib]
+crate-type = ["staticlib", "lib"]
+
+[dependencies]
+
+[profile.release]
+panic = "abort"
+lto = true
+opt-level = "z"
+codegen-units = 1
+strip = "debuginfo"
+
+[profile.dev]
+panic = "abort"
