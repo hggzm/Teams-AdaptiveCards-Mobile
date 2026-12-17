@@ -38,11 +38,13 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           brew install findutils bash >/dev/null
-          echo "$(brew --prefix)/opt/findutils/libexec/gnubin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"   # keep rustup ahead of Homebrew's rustc
+          mkdir -p "$RUNNER_TEMP/gnu"
+          ln -sf "$(brew --prefix)/opt/findutils/libexec/gnubin/xargs" "$RUNNER_TEMP/gnu/xargs"
+          ln -sf "$(brew --prefix)/opt/bash/bin/bash" "$RUNNER_TEMP/gnu/bash"
+          echo "$RUNNER_TEMP/gnu" >> "$GITHUB_PATH"   # only xargs and bash; Homebrew's rustc must not shadow rustup
       - name: Differential (builds the objects and corpus)
         run: |
+          which bash xargs cargo rustc; rustc --version
           AC_DIFF_ZONES="UTC America/Los_Angeles" bash differential/run.sh 20000 2>&1 | grep -vE 'warning|^\s*$' | tail -8
       - name: Bench
         run: |
