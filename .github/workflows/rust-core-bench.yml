@@ -1,0 +1,44 @@
+# DIAGNOSTIC ONLY (proxy-only, never upstream): C++ vs Rust DateTimePreparser throughput on hosted runners.
+name: Rust core bench (diag)
+
+on:
+  push:
+    branches: [ 'proxy/diag-rust-core-bench' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: 'bench ${{ matrix.os }}'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, macos-15-intel, macos-latest ]
+    defaults:
+      run:
+        working-directory: source/shared/rust/adaptivecards_core
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: rustup toolchain install && rustc --version
+      - name: Linux C++ compiler (zig clang)
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m pip install --user --quiet ziglang==0.17.1
+          mkdir -p "$HOME/.local/bin"
+          printf '#!/bin/sh\nexec python3 -m ziglang c++ "$@"\n' > "$HOME/.local/bin/zigcxx"
+          chmod +x "$HOME/.local/bin/zigcxx"
+          echo "CXX=$HOME/.local/bin/zigcxx" >> "$GITHUB_ENV"
+      - name: Differential (builds the objects and corpus)
+        run: |
+          AC_DIFF_ZONES="UTC America/Los_Angeles" bash differential/run.sh 20000 2>&1 | grep -vE 'warning|^\s*$' | tail -8
+      - name: Bench
+        run: |
+          bash differential/bench.sh 2>&1 | tee /tmp/bench.log | grep ACBENCH
+          echo '### ACBENCH ${{ matrix.os }}' >> "$GITHUB_STEP_SUMMARY"
+          grep ACBENCH /tmp/bench.log | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
