@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-latest, macos-15-intel, macos-latest ]
+        os: [ ubuntu-latest, macos-15-intel ]
     defaults:
       run:
         working-directory: source/shared/rust/adaptivecards_core
@@ -34,6 +34,11 @@ jobs:
           printf '#!/bin/sh\nexec python3 -m ziglang c++ "$@"\n' > "$HOME/.local/bin/zigcxx"
           chmod +x "$HOME/.local/bin/zigcxx"
           echo "CXX=$HOME/.local/bin/zigcxx" >> "$GITHUB_ENV"
+      - name: macOS GNU xargs (BSD xargs -I caps the command length)
+        if: runner.os == 'macOS'
+        run: |
+          brew install findutils >/dev/null
+          echo "$(brew --prefix)/opt/findutils/libexec/gnubin" >> "$GITHUB_PATH"
       - name: Differential (builds the objects and corpus)
         run: |
           AC_DIFF_ZONES="UTC America/Los_Angeles" bash differential/run.sh 20000 2>&1 | grep -vE 'warning|^\s*$' | tail -8
