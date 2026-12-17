@@ -34,11 +34,12 @@ jobs:
           printf '#!/bin/sh\nexec python3 -m ziglang c++ "$@"\n' > "$HOME/.local/bin/zigcxx"
           chmod +x "$HOME/.local/bin/zigcxx"
           echo "CXX=$HOME/.local/bin/zigcxx" >> "$GITHUB_ENV"
-      - name: macOS GNU xargs (BSD xargs -I caps the command length)
+      - name: macOS GNU xargs and bash 5 (BSD xargs -I caps the command length; bash 3.2 trips on empty arrays under set -u)
         if: runner.os == 'macOS'
         run: |
-          brew install findutils >/dev/null
+          brew install findutils bash >/dev/null
           echo "$(brew --prefix)/opt/findutils/libexec/gnubin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
       - name: Differential (builds the objects and corpus)
         run: |
           AC_DIFF_ZONES="UTC America/Los_Angeles" bash differential/run.sh 20000 2>&1 | grep -vE 'warning|^\s*$' | tail -8
