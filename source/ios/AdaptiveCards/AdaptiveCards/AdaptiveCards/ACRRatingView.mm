@@ -92,14 +92,11 @@
         [self addSubview:starImageView];
         [_starImageViews addObject:starImageView];
         starImageView.userInteractionEnabled = YES;
-        starImageView.isAccessibilityElement = YES;
-        starImageView.accessibilityLabel = [NSString stringWithFormat:@"Rate %d Star", (int)i+1];
-        // Each star is tappable, so announce it as a button. Without a trait VoiceOver
-        // reads "Rate 3 Star, image" and gives no indication the control is actuatable.
-        starImageView.accessibilityTraits |= UIAccessibilityTraitButton;
+        // The stars are not separate accessibility elements: the rating view is one adjustable
+        // element whose value reads "N of M" and whose increment/decrement changes it.
+        starImageView.isAccessibilityElement = NO;
         UITapGestureRecognizer *tapGesture = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleStarTap:)];
         [starImageView addGestureRecognizer:tapGesture];
-        [_accessibleChildren addObject:starImageView];
     }
     
     [self setupConstraints];
@@ -234,6 +231,42 @@
     NSString *nameOfStar = [[NSString alloc] initWithFormat:@"ic_fluent_star_%ld_filled", (long)([self sizeOfStar].width)];
     UIImage *filledStarImage = [UIImage imageNamed:nameOfStar inBundle:[[ACOBundle getInstance] getBundle] compatibleWithTraitCollection:nil];
     return filledStarImage;
+}
+
+- (UIAccessibilityTraits)accessibilityTraits
+{
+    UIAccessibilityTraits traits = [super accessibilityTraits];
+    return _readOnly ? traits : (traits | UIAccessibilityTraitAdjustable);
+}
+
+- (NSString *)accessibilityValue
+{
+    if (_readOnly)
+    {
+        return [super accessibilityValue];
+    }
+    return [NSString stringWithFormat:@"%ld of %ld", (long)_value, (long)_max];
+}
+
+- (void)accessibilityIncrement
+{
+    [self adjustValueTo:MIN((NSInteger)_value + 1, _max)];
+}
+
+- (void)accessibilityDecrement
+{
+    [self adjustValueTo:MAX((NSInteger)_value - 1, 1)];
+}
+
+- (void)adjustValueTo:(NSInteger)newValue
+{
+    if (_readOnly || newValue == (NSInteger)_value)
+    {
+        return;
+    }
+    _value = newValue;
+    [self updateStarImages];
+    [_ratingValueChangeDelegate didChangeValueTo:_value];
 }
 
 - (void)handleStarTap:(UITapGestureRecognizer *)gesture
