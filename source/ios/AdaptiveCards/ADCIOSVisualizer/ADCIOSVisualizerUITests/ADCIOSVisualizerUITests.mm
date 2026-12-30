@@ -1381,9 +1381,15 @@ static const NSTimeInterval kACRPopoverTimeout = 10.0;
 
 - (BOOL)launchDirectlyWithCard:(NSString *)version type:(NSString *)type card:(NSString *)card
 {
+    return [self launchDirectlyWithCard:version type:type card:card extraArguments:@[]];
+}
+
+- (BOOL)launchDirectlyWithCard:(NSString *)version type:(NSString *)type card:(NSString *)card
+                extraArguments:(NSArray<NSString *> *)extra
+{
     NSString *spec = [NSString stringWithFormat:@"%@/%@/%@", version, type, card];
     [testApp terminate];
-    testApp.launchArguments = @[ @"ui-testing", @"-a11yCard", spec ];
+    testApp.launchArguments = [@[ @"ui-testing", @"-a11yCard", spec ] arrayByAddingObjectsFromArray:extra];
     [testApp launch];
 
     // Wait for the card to render, but do NOT gate on a minimum element count.
@@ -1728,6 +1734,33 @@ static const NSTimeInterval kACRPopoverTimeout = 10.0;
                 stateName:@"a11ymas_5539188_inputlabel_link"
            expectedLabels:@[ @"Click here for action" ]
                        wi:@"5539188"];
+}
+
+/// WI#5539188 - activating the 'Click here for action' link must run its Action.OpenUrl.
+///
+/// XCUITest cannot call -accessibilityActivate on the app's element, so the app does it:
+/// `-a11yActivate` makes ViewController.m call activateElementByLabel (accessibilityActivate,
+/// as VoiceOver does; on NO it falls back to the activation point). The action ran when the
+/// visualizer presents the SFSafariViewController for the action's URL.
+- (void)testA11yMAS_InputLabel_link_activate
+{
+    NSString *wi = @"5539188";
+    BOOL navigated = [self launchDirectlyWithCard:@"v1.5" type:@"Elements" card:@"InputLabel.json"
+                                   extraArguments:@[ @"-a11yActivate", @"Click here for action" ]];
+    XCTAssertTrue(navigated, @"A11YMAS WI#%@: should navigate to InputLabel.json", wi);
+    if (!navigated) { return; }
+
+    XCUIElement *safariDone = testApp.buttons[@"Done"];
+    BOOL ran = [safariDone waitForExistenceWithTimeout:10.0] ||
+               [testApp.otherElements[@"TopBrowserBar"] exists];
+    [self saveA11yState:@"a11ymas_5539188_link_activate_after"];
+    if (ran) {
+        NSLog(@"A11YMAS_OK: WI#%@ link activation ran the OpenUrl action (browser presented)", wi);
+        [safariDone tap];
+    } else {
+        NSLog(@"A11YMAS_REPRO: WI#%@ link activation did not run the action", wi);
+    }
+    XCTAssertTrue(ran, @"A11YMAS WI#%@: activating the link should run its Action.OpenUrl", wi);
 }
 
 

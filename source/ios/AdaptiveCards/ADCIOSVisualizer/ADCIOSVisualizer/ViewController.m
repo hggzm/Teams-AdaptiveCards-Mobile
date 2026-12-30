@@ -868,7 +868,55 @@ UIColor* defaultButtonBackgroundColor;
     NSLog(@"A11Y_DIRECT: loaded '%@'", spec);
     [self update:json];
     [self dumpColorRecordsIfRequested];
+    [self activateElementFromLaunchArgumentsIfPresent];
     return YES;
+}
+
+/// Test hook. With `-a11yActivate <label>`, activate the first accessible element whose label
+/// contains <label> once the card has laid out. Runs -accessibilityActivate, the call
+/// VoiceOver makes on a double-tap; when that returns NO, VoiceOver falls back to a tap at the
+/// element's activation point, so do the same by hit-testing that point.
+- (void)activateElementFromLaunchArgumentsIfPresent
+{
+    NSArray<NSString *> *arguments = [[NSProcessInfo processInfo] arguments];
+    NSUInteger flagIndex = [arguments indexOfObject:@"-a11yActivate"];
+    if (flagIndex == NSNotFound || flagIndex + 1 >= arguments.count) {
+        return;
+    }
+    NSString *needle = arguments[flagIndex + 1];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        NSString *label = nil;
+        for (NSDictionary *elem in [self walkAccessibilityTree:self.view]) {
+            NSString *candidate = elem[@"label"];
+            if ([candidate isKindOfClass:[NSString class]] &&
+                [candidate rangeOfString:needle options:NSCaseInsensitiveSearch].location != NSNotFound) {
+                label = candidate;
+                break;
+            }
+        }
+        if (!label) {
+            NSLog(@"A11Y_ACTIVATE: no element label contains '%@'", needle);
+            return;
+        }
+        if ([self activateElementByLabel:label inView:self.view]) {
+            return;
+        }
+        id target = [self _findAccessibilityElement:label inNode:self.view];
+        CGPoint point = [target respondsToSelector:@selector(accessibilityActivationPoint)]
+                            ? [target accessibilityActivationPoint] : CGPointZero;
+        UIWindow *window = self.view.window;
+        UIView *hit = [window hitTest:[window convertPoint:point fromWindow:nil] withEvent:nil];
+        NSLog(@"A11Y_ACTIVATE: '%@' activationPoint=%@ hit=%@", label, NSStringFromCGPoint(point), hit);
+        while (hit && ![hit isKindOfClass:[UIControl class]]) {
+            hit = hit.superview;
+        }
+        if (hit) {
+            [(UIControl *)hit sendActionsForControlEvents:UIControlEventTouchUpInside];
+            NSLog(@"A11Y_ACTIVATE: '%@' -> activation point control touchUpInside", label);
+        } else {
+            NSLog(@"A11Y_ACTIVATE: '%@' -> no control at activation point", label);
+        }
+    });
 }
 
 /// Test hook. With `-a11yColorDump`, log one A11Y_COLOR line per accessible element once
