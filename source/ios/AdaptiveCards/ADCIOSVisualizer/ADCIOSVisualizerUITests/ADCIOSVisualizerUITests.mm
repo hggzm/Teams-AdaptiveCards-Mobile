@@ -1740,27 +1740,44 @@ static const NSTimeInterval kACRPopoverTimeout = 10.0;
 ///
 /// XCUITest cannot call -accessibilityActivate on the app's element, so the app does it:
 /// `-a11yActivate` makes ViewController.m call activateElementByLabel (accessibilityActivate,
-/// as VoiceOver does; on NO it falls back to the activation point). The action ran when the
-/// visualizer presents the SFSafariViewController for the action's URL.
+/// as VoiceOver does; on NO it falls back to the activation point). The visible SFSafariViewController
+/// toolbar must appear only after activation; its hittable Done button is the success signal.
 - (void)testA11yMAS_InputLabel_link_activate
 {
     NSString *wi = @"5539188";
+    BOOL loaded = [self launchDirectlyWithCard:@"v1.5" type:@"Elements" card:@"InputLabel.json"];
+    XCTAssertTrue(loaded, @"A11YMAS WI#%@: should load InputLabel.json before activation", wi);
+    if (!loaded) { return; }
+
+    XCUIElement *doneBeforeActivation = testApp.buttons[@"Done"];
+    BOOL browserWasVisible = doneBeforeActivation.exists && doneBeforeActivation.isHittable;
+    XCTAssertFalse(browserWasVisible,
+                   @"A11YMAS WI#%@: the OpenUrl browser must not be visible before link activation", wi);
+    if (browserWasVisible) { return; }
+    [self saveA11yState:@"a11ymas_5539188_link_activate_before"];
+
     BOOL navigated = [self launchDirectlyWithCard:@"v1.5" type:@"Elements" card:@"InputLabel.json"
                                    extraArguments:@[ @"-a11yActivate", @"Click here for action" ]];
     XCTAssertTrue(navigated, @"A11YMAS WI#%@: should navigate to InputLabel.json", wi);
     if (!navigated) { return; }
 
     XCUIElement *safariDone = testApp.buttons[@"Done"];
-    BOOL ran = [safariDone waitForExistenceWithTimeout:10.0] ||
-               [testApp.otherElements[@"TopBrowserBar"] exists];
+    NSPredicate *browserVisiblePredicate =
+        [NSPredicate predicateWithFormat:@"exists == YES AND hittable == YES"];
+    XCTNSPredicateExpectation *browserVisibleExpectation =
+        [[XCTNSPredicateExpectation alloc] initWithPredicate:browserVisiblePredicate object:safariDone];
+    BOOL ran = [XCTWaiter waitForExpectations:@[ browserVisibleExpectation ] timeout:10.0] ==
+               XCTWaiterResultCompleted;
     [self saveA11yState:@"a11ymas_5539188_link_activate_after"];
     if (ran) {
-        NSLog(@"A11YMAS_OK: WI#%@ link activation ran the OpenUrl action (browser presented)", wi);
+        NSLog(@"A11YMAS_OK: WI#%@ link activation visibly presented the OpenUrl browser", wi);
         [safariDone tap];
     } else {
-        NSLog(@"A11YMAS_REPRO: WI#%@ link activation did not run the action", wi);
+        NSLog(@"A11YMAS_REPRO: WI#%@ link activation did not visibly present the OpenUrl browser", wi);
     }
-    XCTAssertTrue(ran, @"A11YMAS WI#%@: activating the link should run its Action.OpenUrl", wi);
+    XCTAssertTrue(ran,
+                  @"A11YMAS WI#%@: activating the link should visibly present the OpenUrl browser (hittable Done button)",
+                  wi);
 }
 
 
